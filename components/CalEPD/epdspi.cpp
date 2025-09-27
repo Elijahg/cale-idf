@@ -31,7 +31,7 @@ void EpdSpi::init(uint8_t frequency=4,bool debug=false){
     gpio_set_level((gpio_num_t)CONFIG_EINK_SPI_CS, 1);
     gpio_set_level((gpio_num_t)CONFIG_EINK_DC, 1);
     gpio_set_level((gpio_num_t)CONFIG_EINK_RST, 1);
-    
+
     esp_err_t ret;
     // MISO not used, only Master to Slave
     spi_bus_config_t buscfg={
@@ -60,6 +60,8 @@ void EpdSpi::init(uint8_t frequency=4,bool debug=false){
     };
     // DISABLED Callbacks pre_cb/post_cb. SPI does not seem to behave the same
     // CS / DC GPIO states the usual way
+
+
 
     //Initialize the SPI bus
     ret=spi_bus_initialize(EPD_HOST, &buscfg, DMA_CHAN);
@@ -108,14 +110,21 @@ void EpdSpi::cmd(const uint8_t cmd)
 
 void EpdSpi::data(uint8_t data)
 {
-    if (debug_enabled) {
-      ESP_LOGI(TAG,"D %x",data);
+    // Avoid logging every single data byte (e.g. full-frame 0xFF writes)
+    // — logging thousands of bytes floods the UART and can trigger the
+    // task watchdog because the CPU spends too long in printf.
+    if (debug_enabled && data != 0xFF) {
+        ESP_LOGI(TAG, "D %x", data);
     }
     esp_err_t ret;
     spi_transaction_t t;
     memset(&t, 0, sizeof(t));       //Zero out the transaction
     t.length=8;                     //Command is 8 bits
     t.tx_buffer=&data;              //The data is the cmd itself
+        // Ensure DC is high for data transfers. Some panels/drivers require DC to
+        // be explicitly driven high before data bytes are clocked. The backup
+        // epdspi implementation did this and was more reliable on marginal HW.
+        gpio_set_level((gpio_num_t)CONFIG_EINK_DC, 1);
     ret=spi_device_polling_transmit(spi, &t);
     
     assert(ret==ESP_OK);
@@ -127,6 +136,12 @@ void EpdSpi::dataBuffer(uint8_t data)
     memset(&t, 0, sizeof(t));       //Zero out the transaction
     t.length=8;                     //Command is 8 bits
     t.tx_buffer=&data;
+    // Defensive DC assert for single-byte helper
+    gpio_set_level((gpio_num_t)CONFIG_EINK_DC, 1);
+    // Avoid noisy logging here as well
+    if (debug_enabled && data != 0xFF) {
+        ESP_LOGI(TAG, "D %x", data);
+    }
     spi_device_polling_transmit(spi, &t);
 }
 
@@ -140,11 +155,10 @@ void EpdSpi::dataBuffer(uint8_t data)
 void EpdSpi::data(const uint8_t *data, int len)
 {
   if (len==0) return; 
-    if (debug_enabled && false) {
-        ESP_LOGI(TAG,"D");
-        for (int i = 0; i < len; i++)  {
-            ESP_LOGI(TAG, "%x ",data[i]);
-        }
+    // Log a concise summary for multi-byte transfers when debugging.
+    // Do NOT dump the entire buffer to UART (it may be many kilobytes).
+    if (debug_enabled) {
+        ESP_LOGI(TAG, "D buffer len:%d first:%02x last:%02x", len, data[0], data[len-1]);
     }
     esp_err_t ret;
     spi_transaction_t t;
@@ -152,6 +166,8 @@ void EpdSpi::data(const uint8_t *data, int len)
     memset(&t, 0, sizeof(t));       //Zero out the transaction
     t.length=len*8;                 //Len is in bytes, transaction length is in bits.
     t.tx_buffer=data;               //Data
+    // Assert DC high for multi-byte data transfer as well.
+    gpio_set_level((gpio_num_t)CONFIG_EINK_DC, 1);
     ret=spi_device_polling_transmit(spi, &t);  //Transmit!
     assert(ret==ESP_OK);            //Should have had no issues.
 }
